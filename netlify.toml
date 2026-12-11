@@ -3,6 +3,6 @@
   publish = "dist"
   functions = "netlify/functions"
 
-[dev]
-  # Netlify Dev only reads .env by default; the Supabase and Gemini keys live in .env.local.
-  envFiles = [".env.local", ".env"]
+[build.environment]
+  # Public demo: orders stay in each tester's browser, seeded with labelled sample data.
+  VITE_DEMO = "true"

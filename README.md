@@ -47,6 +47,18 @@ Nothing reaches the database unconfirmed. Extracted rows appear in a preview tab
 
 Total revenue, order count, top product, outstanding receivables, and business health (average order value and repeat customer count). Search across customer, item and area. One-tap paid/unpaid toggle. Editable customer names on saved rows.
 
+### Payment screenshot verification
+
+Chat sales end with a KBZPay, WavePay or bank transfer screenshot, and checking each one by hand is slow and easy to fool. Drop or paste the screenshot on the **Receipts** tab:
+
+- **Gemini vision reads it:** amount and currency, transaction ID, sender name, transfer time, wallet or bank, plus any visual signs of editing (mismatched digit fonts, misaligned numbers, amount in words disagreeing with digits)
+- **The ledger check runs in plain, tested code** (`src/lib/receipts.js`), not in the model:
+  - an exact amount from the matching customer flips the order to **Paid & verified**
+  - a short payment is recorded as a part payment ("Amount short by 5,000 MMK"), and the next receipt only has to cover what's left
+  - a reused transaction ID or the same screenshot twice is rejected as a **duplicate**
+  - wrong currency, stale or future timestamps, missing IDs, editing signs, or a sender who doesn't match go to **Needs review**, where the seller picks the order or discards the receipt
+- Burmese and Latin spellings of the same name ("မဟနင်း" vs "Ma Hnin") are matched by the model against your customer list; masked wallet names ("Hnin W*** P***") are matched on the visible parts
+
 ### AI payment reminders
 
 Drafts a short, warm reminder **in Burmese** for any unpaid order, written the way a shop owner would actually send it on Messenger rather than in corporate language.
@@ -80,11 +92,11 @@ Those are exactly the inputs a lender needs. A shop that could never be underwri
 | Frontend | React + Vite |
 | Styling | Tailwind CSS v4 |
 | Database | Supabase (Postgres with Row Level Security) |
-| AI | Google Gemini (`gemini-3.6-flash`) |
-| Serverless | Netlify Functions |
-| Hosting & CI/CD | Netlify, auto-deploy from GitHub |
+| AI | Google Gemini (`gemini-4-hydrogen`, override with `GEMINI_MODEL`) |
+| Serverless | Netlify Functions (`netlify/functions/api.js` serves `api/`), also served by Vite in dev and `server.js` for a local preview |
+| Hosting | Netlify |
 
-All three AI features run through Netlify Functions, so the Gemini API key stays server-side and never reaches the browser.
+Every AI feature runs in a server-side function, so the Gemini API key never reaches the browser.
 
 ---
 
@@ -95,7 +107,6 @@ All three AI features run through Netlify Functions, so the Gemini API key stays
 - Node.js 20.19+ or 22.12+
 - A Supabase project
 - A Gemini API key from [Google AI Studio](https://aistudio.google.com/app/apikey)
-- Netlify CLI (`npm install -g netlify-cli`)
 
 ### Setup
 
@@ -105,7 +116,7 @@ cd chat-ledger
 npm install
 ```
 
-Create `.env.local` in the project root:
+Copy `.env.example` to `.env.local` in the project root and fill it in:
 
 ```
 VITE_SUPABASE_URL=your-supabase-project-url
@@ -116,6 +127,9 @@ GEMINI_API_KEY=your-gemini-api-key
 The `VITE_` prefixed variables are exposed to the browser, which is safe for the Supabase publishable key because RLS policies guard the data. `GEMINI_API_KEY` has no prefix deliberately — only the serverless functions read it.
 
 ### Database
+
+Optional for testing. With the two `VITE_SUPABASE_` values left empty, the app runs in **demo mode**: it starts from sample orders and receipts (invented, labelled as demo data in `src/lib/demo-data.js`) and keeps changes in the browser's localStorage (per browser and per URL). **Reset** in the header restores the sample data. The live Netlify demo always runs in this mode (`VITE_DEMO` in `netlify.toml`), so testers never touch a real database. Connect Supabase and remove `VITE_DEMO` before real use.
+
 
 Run this in the Supabase SQL Editor:
 
@@ -136,31 +150,73 @@ alter table orders enable row level security;
 
 create policy "public access" on orders
   for all using (true) with check (true);
+
+create table payments (
+  id bigint primary key generated always as identity,
+  order_id bigint references orders(id) on delete set null,
+  amount numeric,
+  currency text,
+  transaction_id text unique,
+  sender text,
+  provider text,
+  paid_at timestamptz,
+  image_hash text unique,
+  status text not null check (status in ('verified', 'partial', 'review')),
+  flags jsonb not null default '[]',
+  created_at timestamptz default now()
+);
+
+alter table payments enable row level security;
+
+create policy "public access" on payments
+  for all using (true) with check (true);
 ```
 
-The RLS policy is deliberately open for demo purposes. A production deployment would scope policies to authenticated users.
+The unique constraints on `transaction_id` and `image_hash` are the last line of defence against a receipt being counted twice, even when two devices submit it at once.
+
+The RLS policies are deliberately open for demo purposes. A production deployment would scope them to authenticated users.
 
 ### Run
 
 ```bash
-netlify dev
+npm run dev                                   # Vite, with api/ functions mounted
+node --test src/lib/receipts.test.js          # reconciliation rules
 ```
 
-Use the URL it prints, typically `http://localhost:8888`. Plain `npm run dev` won't work — Vite alone doesn't serve the serverless functions the AI features depend on.
+### Local production preview
+
+```bash
+npm run build && node server.js
+```
+
+Open `http://localhost:3000`. `server.js` rejects request bodies over 4.5 MB, below Netlify's 6 MB function limit, so anything that passes here passes there.
+
+### Deploy to Netlify
+
+Connect the repo. `netlify.toml` sets the build, and `netlify/functions/api.js` serves every file in `api/` at `/api/<name>`. Add `GEMINI_API_KEY` under Environment Variables. For real use with Supabase, also add `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` and remove `VITE_DEMO` from `netlify.toml`.
 
 ---
 
 ## Project structure
 
 ```
-netlify/functions/
-  extract.js     order extraction from raw chat
-  remind.js      Burmese payment reminder drafting
-  insight.js     business insights from the order book
+api/                 one file per function; export POST(request) → Response
+  _gemini.js         shared Gemini call (not an endpoint)
+  extract.js         order extraction from raw chat
+  remind.js          Burmese payment reminder drafting
+  insight.js         business insights from the order book
+  verify.js          payment screenshot reading (Gemini vision)
 src/
-  lib/supabase.js
+  lib/receipts.js    reconciliation rules, image hashing and resizing
+  lib/format.js
+  lib/db.js          Supabase, or the browser store in demo mode
+  lib/demo-data.js   labelled sample orders and receipts
+  Receipts.jsx       Receipts tab
   App.jsx
+netlify/functions/
+  api.js             routes /api/<name> to api/<name>.js on Netlify
 netlify.toml
+server.js            local preview server: dist/ plus api/
 ```
 
 ---

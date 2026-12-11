@@ -11,25 +11,308 @@
   --font-sans: ui-sans-serif, system-ui, sans-serif, "Noto Sans Myanmar", "Padauk",
     "Myanmar Text", "Pyidaungsu", "Apple Color Emoji", "Segoe UI Emoji",
     "Segoe UI Symbol", "Noto Color Emoji";
+
+  /* Motion tokens. Tailwind's built-in curves are too soft to feel intentional, so
+     ease-out / ease-in-out utilities use stronger ones. Never ease-in for UI. */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+
+  /* A quicker spin reads as a quicker load, with the same wait. */
+  --animate-spin-fast: spin 0.6s linear infinite;
 }
 
-@keyframes tab-in {
+/* Every pressable thing: a 3% press that confirms the tap, colours easing alongside.
+   Tailwind v4's scale-* sets the separate `scale` property, so that is what transitions. */
+@utility pressable {
+  transition-property: color, background-color, border-color, box-shadow, opacity, scale;
+  transition-duration: 150ms;
+  transition-timing-function: var(--ease-out);
+
+  &:active:not(:disabled) {
+    scale: 0.97;
+  }
+}
+
+/* Entrances for panels, cards and banners that appear occasionally. Reduced motion
+   keeps the fade, which still explains the change, and drops the movement.
+   Fill is `backwards`, not `both`: it covers stagger delays, then lets go, so no
+   filter/translate lingers to keep text on a GPU layer (which blurs it). */
+@utility animate-enter {
+  animation: enter 220ms var(--ease-out) backwards;
+
+  @media (prefers-reduced-motion: reduce) {
+    animation-name: fade-in;
+  }
+}
+
+/* Text that swaps in place (Copy → Copied): a short blur bridges the two states. */
+@utility animate-swap {
+  animation: swap 200ms var(--ease-out) backwards;
+
+  @media (prefers-reduced-motion: reduce) {
+    animation-name: fade-in;
+  }
+}
+
+/* A band sweeping the screenshot while Gemini reads it: constant motion, so linear.
+   Reduced motion: no sweep; a still tint keeps the "reading" state visible. */
+@utility animate-scan {
+  animation: scan 1.4s linear infinite;
+
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+    height: 100%;
+    opacity: 0.4;
+  }
+}
+
+/* Theme change (App.jsx selectTheme): the new theme spreads from the pressed button.
+   700ms is long for UI, but this happens a few times a day, not dozens. The curve is
+   a gentle ease-out (easeOutCubic), not the app's strong one: a circle's area grows
+   with r², so the strong curve covered the screen in ~250ms and spent the rest on a
+   corner nobody watches. This one answers at once and keeps the sweep visible. */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+::view-transition-new(root) {
+  animation: theme-reveal 700ms cubic-bezier(0.33, 1, 0.68, 1);
+}
+
+@keyframes theme-reveal {
   from {
-    opacity: 0;
-    transform: translateY(6px);
+    clip-path: circle(0 at var(--reveal-x, 50%) var(--reveal-y, 0));
   }
   to {
-    opacity: 1;
-    transform: translateY(0);
+    clip-path: circle(var(--reveal-r, 150%) at var(--reveal-x, 50%) var(--reveal-y, 0));
   }
 }
 
-.tab-panel {
-  animation: tab-in 220ms ease-out both;
+/* Reduced motion: no sweeping shape, just a gentle cross-fade. */
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-new(root) {
+    animation: fade-in 300ms ease;
+  }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .tab-panel {
-    animation: none;
+@keyframes enter {
+  from {
+    opacity: 0;
+    translate: 0 6px;
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes swap {
+  from {
+    opacity: 0;
+    filter: blur(2px);
+    scale: 0.96;
+  }
+}
+
+@keyframes scan {
+  from {
+    translate: 0 -100%;
+  }
+  to {
+    translate: 0 300%;
+  }
+}
+
+@layer base {
+  /* Native UI (scrollbars, pickers, resize grips, autofill) follows the app's theme,
+     not the OS. App.jsx puts .dark on <html> so the page edge and overscroll match too. */
+  html {
+    color-scheme: light;
+    background-color: var(--color-slate-50);
+    scrollbar-color: var(--color-slate-300) transparent;
+  }
+
+  /* While a modal is open the page behind it stays put; the gutter stops the layout
+     jumping sideways when the scrollbar goes away. */
+  html {
+    scrollbar-gutter: stable;
+  }
+
+  html:has(dialog[open]) {
+    overflow: hidden;
+  }
+
+  /* Switching theme would otherwise fade every coloured element at its own speed,
+     so the page changes in waves. App.jsx sets this for a single frame. */
+  html.theme-switching,
+  html.theme-switching * {
+    transition: none !important;
+  }
+
+  html.dark {
+    color-scheme: dark;
+    background-color: var(--color-slate-950);
+    scrollbar-color: var(--color-slate-700) transparent;
+  }
+
+  ::selection {
+    background-color: color-mix(in oklab, var(--color-emerald-500) 30%, transparent);
+  }
+
+  input,
+  textarea,
+  select {
+    caret-color: var(--color-emerald-500);
+  }
+
+  /* The search box's clear button, redrawn in the theme's greys instead of the OS glyph. */
+  input[type='search']::-webkit-search-cancel-button {
+    appearance: none;
+    width: 0.875rem;
+    height: 0.875rem;
+    cursor: pointer;
+    background-color: var(--color-slate-400);
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M4 4l8 8M12 4l-8 8'/%3E%3C/svg%3E")
+      center / contain no-repeat;
+    transition: background-color 150ms ease;
+  }
+
+  input[type='search']::-webkit-search-cancel-button:hover {
+    background-color: var(--color-slate-600);
+  }
+
+  .dark input[type='search']::-webkit-search-cancel-button:hover {
+    background-color: var(--color-slate-300);
+  }
+}
+
+@layer components {
+  /* Themed <select>. Everywhere: no OS chrome, our chevron. Where the browser supports
+     customizable selects (Chrome/Edge 135+, incl. Android), the open list is themed
+     too; elsewhere (iOS Safari) it opens the platform picker, which suits touch. */
+  .select {
+    appearance: none;
+    padding-right: 2.5rem;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%2394a3b8' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 6l4 4 4-4'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 0.75rem center;
+    background-size: 1rem;
+    cursor: pointer;
+  }
+
+  @supports (appearance: base-select) {
+    .select,
+    .select::picker(select) {
+      appearance: base-select;
+    }
+
+    .select {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      padding-right: 0.75rem;
+      background-image: none;
+      text-align: left;
+    }
+
+    /* Chevron flips while open: state, not decoration, so it's quick. */
+    .select::picker-icon {
+      content: '';
+      flex-shrink: 0;
+      width: 1rem;
+      height: 1rem;
+      margin-left: auto;
+      background-color: var(--color-slate-400);
+      mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 6l4 4 4-4'/%3E%3C/svg%3E")
+        center / contain no-repeat;
+      transition: rotate 150ms var(--ease-out);
+    }
+
+    .select:open::picker-icon {
+      rotate: 180deg;
+    }
+
+    /* Fade only: the list flips above the field near the viewport bottom and CSS
+       can't tell which way it opened, so any scale or slide would come from the wrong
+       edge half the time. Exit (120ms) is quicker than entry (180ms). */
+    .select::picker(select) {
+      margin-block: 0.375rem;
+      padding: 0.375rem;
+      max-width: min(36rem, calc(100vw - 2rem));
+      max-height: 18rem;
+      border: 1px solid var(--color-slate-200);
+      border-radius: 0.75rem;
+      background-color: var(--color-white);
+      box-shadow:
+        0 12px 32px -12px rgb(15 23 42 / 0.25),
+        0 2px 6px -2px rgb(15 23 42 / 0.08);
+      opacity: 0;
+      transition:
+        opacity 120ms var(--ease-out),
+        overlay 120ms allow-discrete,
+        display 120ms allow-discrete;
+    }
+
+    .select:open::picker(select) {
+      opacity: 1;
+      transition-duration: 180ms;
+    }
+
+    @starting-style {
+      .select:open::picker(select) {
+        opacity: 0;
+      }
+    }
+
+    .dark .select::picker(select) {
+      border-color: var(--color-slate-800);
+      background-color: var(--color-slate-900);
+      box-shadow: 0 16px 40px -12px rgb(2 6 23 / 0.7);
+    }
+
+    .select option {
+      padding: 0.5rem 0.75rem;
+      border-radius: 0.5rem;
+      color: var(--color-slate-700);
+      white-space: normal;
+      cursor: pointer;
+      transition: background-color 100ms ease;
+    }
+
+    .select option:hover,
+    .select option:focus-visible {
+      outline: none;
+      background-color: var(--color-slate-100);
+    }
+
+    .select option:checked {
+      font-weight: 500;
+      color: var(--color-emerald-700);
+    }
+
+    .select option::checkmark {
+      color: var(--color-emerald-600);
+    }
+
+    .dark .select option {
+      color: var(--color-slate-200);
+    }
+
+    .dark .select option:hover,
+    .dark .select option:focus-visible {
+      background-color: var(--color-slate-800);
+    }
+
+    .dark .select option:checked {
+      color: var(--color-emerald-300);
+    }
+
+    .dark .select option::checkmark {
+      color: var(--color-emerald-400);
+    }
   }
 }

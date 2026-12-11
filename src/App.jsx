@@ -1,15 +1,20 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { isSupabaseConfigured, supabase } from './lib/supabase'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
+import ReceiptsTab from './Receipts'
+import { formatMMK, toNumber } from './lib/format'
+import { dueFor } from './lib/receipts'
+import { db, isLocal, resetDemo } from './lib/db'
 
 const TABS = [
   { id: 'extract', label: 'Extract' },
+  { id: 'receipts', label: 'Receipts' },
   { id: 'ledger', label: 'Ledger' },
 ]
 
 const THEMES = [
-  { id: 'dark', label: 'Dark', title: 'Always dark' },
-  { id: 'light', label: 'Light', title: 'Always light' },
-  { id: 'system', label: 'System', title: 'Follow your device setting' },
+  { id: 'dark', label: 'Dark' },
+  { id: 'light', label: 'Light' },
+  { id: 'system', label: 'System', ariaLabel: 'System: follow your device setting' },
 ]
 
 // Sample conversations so a first-time visitor can try extraction without
@@ -83,19 +88,6 @@ Ko Myo: ဘာမှ မဟုတ်ပါဘူး မေးကြည့်တ�
   },
 ]
 
-const formatMMK = (value) => {
-  if (value === null || value === undefined || value === '') return '—'
-  return `${new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 }).format(
-    Number(value) || 0,
-  )} MMK`
-}
-
-const toNumber = (value) => {
-  if (value === null || value === undefined || value === '') return null
-  const parsed = Number(value)
-  return Number.isFinite(parsed) ? parsed : null
-}
-
 // Gemini can return extra keys or strings where numbers belong; Postgres will not.
 const toOrderRow = (row) => {
   const quantity = toNumber(row.quantity)
@@ -137,6 +129,21 @@ const ClockIcon = () => (
   </svg>
 )
 
+// Sits beside the label instead of replacing it, so the button keeps its width.
+const Spinner = () => (
+  <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" className="h-3.5 w-3.5 shrink-0 animate-spin-fast">
+    <circle cx="8" cy="8" r="6" stroke="currentColor" strokeOpacity="0.25" strokeWidth="2" />
+    <path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+  </svg>
+)
+
+const ShieldIcon = () => (
+  <svg {...iconProps}>
+    <path d="M8 1.75l5 2v4c0 3-2.1 5.4-5 6.5-2.9-1.1-5-3.5-5-6.5v-4z" />
+    <path d="M5.75 8l1.5 1.5 3-3" />
+  </svg>
+)
+
 const MessageIcon = () => (
   <svg {...iconProps}>
     <path d="M13.5 10.5a1.5 1.5 0 01-1.5 1.5H7l-3 2.5V12H4a1.5 1.5 0 01-1.5-1.5v-6A1.5 1.5 0 014 3h8a1.5 1.5 0 011.5 1.5z" />
@@ -152,7 +159,7 @@ const STAT_TONES = {
 
 function StatCard({ label, value, hint, tone = 'neutral' }) {
   return (
-    <div className="min-w-0 rounded-2xl border border-slate-200 bg-gradient-to-b from-white to-slate-100/70 p-6 shadow-md shadow-slate-900/10 transition duration-200 hover:border-slate-300 hover:shadow-lg hover:shadow-slate-900/10 sm:p-7 xl:p-5 dark:border-slate-800 dark:from-slate-900 dark:to-slate-900/40 dark:shadow-slate-950/40 dark:hover:border-slate-700 dark:hover:shadow-slate-950/40">
+    <div className="min-w-0 rounded-2xl border border-slate-200 bg-gradient-to-b from-white to-slate-100/70 p-6 shadow-md shadow-slate-900/10 sm:p-7 xl:p-5 dark:border-slate-800 dark:from-slate-900 dark:to-slate-900/40 dark:shadow-slate-950/40">
       <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-slate-500 dark:text-slate-500">
         {label}
       </p>
@@ -216,7 +223,7 @@ function TabBar({ activeTab, onSelect }) {
           type="button"
           onClick={() => onSelect(tab.id)}
           aria-current={activeTab === tab.id ? 'page' : undefined}
-          className={`flex min-w-0 flex-1 items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60 sm:flex-none sm:px-5 ${
+          className={`flex min-w-0 flex-1 items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-medium pressable focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60 sm:flex-none sm:px-5 ${
             activeTab === tab.id
               ? 'bg-white text-slate-900 shadow-sm shadow-slate-900/10 dark:bg-slate-800 dark:text-slate-50 dark:shadow-slate-950/50'
               : 'text-slate-500 hover:text-slate-700 dark:text-slate-500 dark:hover:text-slate-300'
@@ -224,7 +231,7 @@ function TabBar({ activeTab, onSelect }) {
         >
           <span
             aria-hidden="true"
-            className={`h-1.5 w-1.5 rounded-full transition-colors ${
+            className={`h-1.5 w-1.5 rounded-full transition-colors duration-150 ${
               activeTab === tab.id
                 ? 'bg-emerald-500 dark:bg-emerald-400'
                 : 'bg-transparent'
@@ -248,10 +255,10 @@ function ThemeSwitcher({ theme, onSelect }) {
         <button
           key={option.id}
           type="button"
-          onClick={() => onSelect(option.id)}
+          onClick={(event) => onSelect(option.id, event)}
           aria-pressed={theme === option.id}
-          title={option.title}
-          className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60 ${
+          aria-label={option.ariaLabel}
+          className={`rounded-lg px-3 py-1.5 text-xs font-medium pressable focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60 ${
             theme === option.id
               ? 'bg-white text-slate-900 shadow-sm shadow-slate-900/10 dark:bg-slate-800 dark:text-slate-50 dark:shadow-slate-950/50'
               : 'text-slate-500 hover:text-slate-700 dark:text-slate-500 dark:hover:text-slate-300'
@@ -291,10 +298,13 @@ function ExtractTab({
             key={sample.id}
             type="button"
             onClick={() => onMessagesChange(sample.text)}
-            title={sample.hint}
-            className="rounded-full border border-slate-300 bg-white px-3 py-1 text-xs font-medium text-slate-700 transition-colors duration-200 hover:border-emerald-500/60 hover:text-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300 dark:hover:border-emerald-500/60 dark:hover:text-emerald-400"
+            className="rounded-full border border-slate-300 bg-white px-3 py-1 text-xs font-medium text-slate-700 pressable hover:border-emerald-500/60 hover:text-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300 dark:hover:border-emerald-500/60 dark:hover:text-emerald-400"
           >
             {sample.label}
+            {/* The hint used to hide in a native tooltip; on wider screens it's just shown. */}
+            <span className="ml-1.5 hidden font-normal text-slate-400 sm:inline dark:text-slate-500">
+              {sample.hint}
+            </span>
           </button>
         ))}
       </div>
@@ -311,13 +321,14 @@ function ExtractTab({
         type="button"
         onClick={onExtract}
         disabled={extracting || !messages.trim()}
-        className="mt-4 w-full rounded-lg bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-slate-950 transition-colors duration-200 hover:bg-emerald-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400 sm:w-auto dark:disabled:bg-slate-700 dark:disabled:text-slate-400"
+        className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-slate-950 pressable hover:bg-emerald-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400 sm:w-auto dark:disabled:bg-slate-700 dark:disabled:text-slate-400"
       >
-        {extracting ? 'Reading messages...' : 'Extract Orders'}
+        {extracting ? <Spinner /> : null}
+        {extracting ? 'Reading messages…' : 'Extract Orders'}
       </button>
 
       {draft?.length ? (
-        <div className="mt-7 rounded-xl border border-slate-200 bg-slate-50 p-5 dark:border-slate-800 dark:bg-slate-950/60">
+        <div className="mt-7 animate-enter rounded-xl border border-slate-200 bg-slate-50 p-5 dark:border-slate-800 dark:bg-slate-950/60">
           <div className="flex items-baseline gap-2">
             <span className="text-2xl font-semibold tracking-tight text-emerald-600 dark:text-emerald-400">
               {draft.length}
@@ -346,7 +357,7 @@ function ExtractTab({
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
                 {draft.map((row, index) => (
-                  <tr key={index} className="transition-colors hover:bg-emerald-500/5">
+                  <tr key={index} className="hover:bg-emerald-500/5">
                     <td className="px-3 py-2.5 font-medium text-slate-900 dark:text-slate-100">
                       {row.needsName ? (
                         <input
@@ -390,15 +401,16 @@ function ExtractTab({
               type="button"
               onClick={onSave}
               disabled={saving}
-              className="rounded-lg bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-slate-950 transition-colors duration-200 hover:bg-emerald-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400 dark:disabled:bg-slate-700"
+              className="inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-slate-950 pressable hover:bg-emerald-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400 dark:disabled:bg-slate-700"
             >
-              {saving ? 'Saving...' : 'Save to Ledger'}
+              {saving ? <Spinner /> : null}
+              {saving ? 'Saving…' : 'Save to Ledger'}
             </button>
             <button
               type="button"
               onClick={onDiscard}
               disabled={saving}
-              className="rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-medium text-slate-700 transition-colors duration-200 hover:border-slate-400 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500/60 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300 dark:hover:border-slate-600 dark:hover:bg-slate-800"
+              className="rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-medium text-slate-700 pressable hover:border-slate-400 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500/60 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300 dark:hover:border-slate-600 dark:hover:bg-slate-800"
             >
               Discard
             </button>
@@ -424,8 +436,9 @@ function InsightsPanel({ onGenerate, generating, insights, hasOrders }) {
             type="button"
             onClick={onGenerate}
             disabled={generating || !hasOrders}
-            className="w-full shrink-0 rounded-lg bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-slate-950 transition-colors duration-200 hover:bg-emerald-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-500 sm:w-auto dark:disabled:bg-slate-800"
+            className="inline-flex w-full shrink-0 items-center justify-center gap-2 rounded-lg bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-slate-950 pressable hover:bg-emerald-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-500 sm:w-auto dark:disabled:bg-slate-800"
           >
+            {generating ? <Spinner /> : null}
             {generating ? 'Reading your numbers…' : 'Generate insights'}
           </button>
         }
@@ -436,7 +449,9 @@ function InsightsPanel({ onGenerate, generating, insights, hasOrders }) {
           {insights.map((insight, index) => (
             <li
               key={index}
-              className="flex gap-4 rounded-xl border border-slate-200 bg-slate-50 p-4 sm:p-5 dark:border-slate-800 dark:bg-slate-950/60"
+              // Short, uneven stagger: reads as a cascade without making anyone wait.
+              style={{ animationDelay: `${[0, 60, 110, 150][index] ?? 150}ms` }}
+              className="flex animate-enter gap-4 rounded-xl border border-slate-200 bg-slate-50 p-4 sm:p-5 dark:border-slate-800 dark:bg-slate-950/60"
             >
               <span className="shrink-0 text-xs font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
                 {String(index + 1).padStart(2, '0')}
@@ -466,6 +481,8 @@ function InsightsPanel({ onGenerate, generating, insights, hasOrders }) {
 
 function LedgerTab({
   orders,
+  payments,
+  verifiedIds,
   visibleOrders,
   query,
   onQueryChange,
@@ -588,10 +605,13 @@ function LedgerTab({
                   </td>
                 </tr>
               ) : (
-                visibleOrders.map((order) => (
+                visibleOrders.map((order) => {
+                  const verified = order.paid && verifiedIds.has(order.id)
+                  const due = order.paid ? 0 : dueFor(order, payments)
+                  return (
                   <tr
                     key={order.id}
-                    className="transition-colors duration-200 hover:bg-slate-50 dark:hover:bg-slate-800/40"
+                    className="hover:bg-slate-50 dark:hover:bg-slate-800/40"
                   >
                     <td className="px-4 py-3.5 font-medium text-slate-900 dark:text-slate-100">
                       {editingCustomerId === order.id ? (
@@ -613,7 +633,7 @@ function LedgerTab({
                         <button
                           type="button"
                           onClick={() => onCustomerEditStart(order)}
-                          className="rounded-lg px-2 py-1 text-left transition-colors hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/50 dark:hover:bg-slate-800"
+                          className="pressable rounded-lg px-2 py-1 text-left hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/50 dark:hover:bg-slate-800"
                         >
                           {order.customer ?? (
                             <span className="font-normal text-slate-400 dark:text-slate-600">
@@ -643,17 +663,29 @@ function LedgerTab({
                         type="button"
                         onClick={() => onTogglePaid(order)}
                         disabled={pendingId === order.id}
-                        title={order.paid ? 'Mark as unpaid' : 'Mark as paid'}
+                        aria-label={
+                          verified
+                            ? 'Verified against a receipt. Mark as unpaid'
+                            : order.paid
+                              ? 'Paid. Mark as unpaid'
+                              : 'Unpaid. Mark as paid'
+                        }
                         // Hovering previews the opposite state, so the pill reads as a toggle.
-                        className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold ring-1 transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60 disabled:opacity-50 ${
+                        className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold ring-1 pressable focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60 disabled:opacity-50 ${
                           order.paid
                             ? 'bg-emerald-50 text-emerald-700 ring-emerald-600/30 hover:bg-slate-100 hover:text-slate-600 hover:ring-slate-300 dark:bg-emerald-500/20 dark:text-emerald-300 dark:ring-emerald-500/40 dark:hover:bg-slate-800 dark:hover:text-slate-300 dark:hover:ring-slate-600'
                             : 'bg-amber-50 text-amber-700 ring-amber-600/30 hover:bg-emerald-50 hover:text-emerald-700 hover:ring-emerald-600/30 dark:bg-amber-500/10 dark:text-amber-300 dark:ring-amber-500/30 dark:hover:bg-emerald-500/20 dark:hover:text-emerald-300 dark:hover:ring-emerald-500/40'
                         }`}
                       >
-                        {order.paid ? <CheckIcon /> : <ClockIcon />}
-                        {order.paid ? 'Paid' : 'Unpaid'}
+                        {verified ? <ShieldIcon /> : order.paid ? <CheckIcon /> : <ClockIcon />}
+                        {verified ? 'Verified' : order.paid ? 'Paid' : 'Unpaid'}
                       </button>
+                      {/* Only part-paid orders owe less than their total. */}
+                      {!order.paid && due < (Number(order.total) || 0) ? (
+                        <p className="mt-1 whitespace-nowrap text-[11px] tabular-nums text-amber-600 dark:text-amber-400">
+                          {formatMMK(due)} due
+                        </p>
+                      ) : null}
                     </td>
                     <td className="px-4 py-3.5 text-right">
                       {order.paid ? null : (
@@ -661,16 +693,17 @@ function LedgerTab({
                           type="button"
                           onClick={() => onRemind(order)}
                           disabled={remindingId === order.id}
-                          title="Draft a payment reminder"
-                          className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-600 transition-colors duration-200 hover:border-emerald-500/40 hover:bg-emerald-50 hover:text-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/50 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-emerald-500/10 dark:hover:text-emerald-300"
+                          aria-label={`Draft a payment reminder for ${order.customer ?? 'this order'}`}
+                          className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-600 pressable hover:border-emerald-500/40 hover:bg-emerald-50 hover:text-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/50 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-emerald-500/10 dark:hover:text-emerald-300"
                         >
-                          <MessageIcon />
+                          {remindingId === order.id ? <Spinner /> : <MessageIcon />}
                           {remindingId === order.id ? 'Writing…' : 'Remind'}
                         </button>
                       )}
                     </td>
                   </tr>
-                ))
+                  )
+                })
               )}
             </tbody>
             </table>
@@ -684,12 +717,9 @@ function LedgerTab({
 function App() {
   const [activeTab, setActiveTab] = useState('extract')
   const [orders, setOrders] = useState([])
+  const [payments, setPayments] = useState([])
   const [loading, setLoading] = useState(true)
-  const [error, setError] = useState(
-    isSupabaseConfigured
-      ? null
-      : 'Supabase is not configured. Add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY to .env.local and restart the dev server.',
-  )
+  const [error, setError] = useState(null)
   const [pendingId, setPendingId] = useState(null)
   const [messages, setMessages] = useState('')
   const [extracting, setExtracting] = useState(false)
@@ -698,6 +728,15 @@ function App() {
   const [remindingId, setRemindingId] = useState(null)
   const [reminder, setReminder] = useState(null)
   const [copied, setCopied] = useState(false)
+  const reminderDialog = useRef(null)
+
+  // The reminder stays in state after closing so the dialog keeps its content while
+  // it animates out; a new reminder replaces it and reopens the dialog.
+  useEffect(() => {
+    if (reminder) reminderDialog.current?.showModal()
+  }, [reminder])
+
+  const closeReminder = () => reminderDialog.current?.close()
   const [insights, setInsights] = useState(null)
   const [generatingInsights, setGeneratingInsights] = useState(false)
   const [query, setQuery] = useState('')
@@ -718,13 +757,44 @@ function App() {
 
   const isDark = theme === 'dark' || (theme === 'system' && systemPrefersDark)
 
-  const fetchOrders = useCallback(async () => {
-    if (!supabase) {
-      setLoading(false)
+  // On <html>, not the app div, so native UI (scrollbars, pickers) and the page edge
+  // follow the theme. Layout effect: applied before paint, so switching never flashes.
+  useLayoutEffect(() => {
+    const root = document.documentElement
+    root.classList.add('theme-switching')
+    root.classList.toggle('dark', isDark)
+    void getComputedStyle(root).color // commit the new colours before transitions return
+    const frame = requestAnimationFrame(() => root.classList.remove('theme-switching'))
+    return () => cancelAnimationFrame(frame)
+  }, [isDark])
+
+  // Theme changes are rare, so they get room to breathe: the new theme spreads out in
+  // a circle from the button that was pressed (index.css, ::view-transition-new).
+  // The browser animates snapshots of the whole page, so nothing changes in waves.
+  const selectTheme = (next, event) => {
+    const nextDark = next === 'dark' || (next === 'system' && systemPrefersDark)
+    if (nextDark === isDark || !document.startViewTransition) {
+      setTheme(next)
       return
     }
+
+    // Keyboard presses report 0,0, so fall back to the button's centre.
+    const box = event.currentTarget.getBoundingClientRect()
+    const x = event.clientX || box.left + box.width / 2
+    const y = event.clientY || box.top + box.height / 2
+    const radius = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y))
+    const root = document.documentElement
+    root.style.setProperty('--reveal-x', `${x}px`)
+    root.style.setProperty('--reveal-y', `${y}px`)
+    root.style.setProperty('--reveal-r', `${radius}px`)
+
+    // flushSync so the new theme is in the DOM when the browser takes its "after" snapshot.
+    document.startViewTransition(() => flushSync(() => setTheme(next)))
+  }
+
+  const fetchOrders = useCallback(async () => {
     setLoading(true)
-    const { data, error: fetchError } = await supabase
+    const { data, error: fetchError } = await db
       .from('orders')
       .select('*')
       .order('created_at', { ascending: false })
@@ -738,15 +808,44 @@ function App() {
     setLoading(false)
   }, [])
 
+  // Kept apart from fetchOrders so a missing payments table never hides the orders.
+  const fetchPayments = useCallback(async () => {
+    const { data, error: fetchError } = await db
+      .from('payments')
+      .select('*')
+      .order('created_at', { ascending: false })
+
+    if (fetchError) {
+      setError(`Could not load payments: ${fetchError.message}. Run the payments SQL from the README in Supabase.`)
+    } else {
+      setPayments(data ?? [])
+    }
+  }, [])
+
+  const refresh = useCallback(async () => {
+    await fetchOrders()
+    await fetchPayments()
+  }, [fetchOrders, fetchPayments])
+
   useEffect(() => {
-    fetchOrders()
-  }, [fetchOrders])
+    refresh()
+  }, [refresh])
+
+  const verifiedIds = useMemo(
+    () =>
+      new Set(
+        payments
+          .filter((payment) => payment.status === 'verified')
+          .map((payment) => payment.order_id),
+      ),
+    [payments],
+  )
 
   const stats = useMemo(() => {
     const revenue = orders.reduce((sum, order) => sum + (Number(order.total) || 0), 0)
     const unpaid = orders
       .filter((order) => !order.paid)
-      .reduce((sum, order) => sum + (Number(order.total) || 0), 0)
+      .reduce((sum, order) => sum + dueFor(order, payments), 0)
 
     const quantityByItem = new Map()
     for (const order of orders) {
@@ -780,7 +879,7 @@ function App() {
       averageOrder: orders.length ? revenue / orders.length : 0,
       repeatCustomers,
     }
-  }, [orders])
+  }, [orders, payments])
 
   // Search only narrows the table; the stat cards stay on the full order list.
   const visibleOrders = useMemo(() => {
@@ -795,7 +894,6 @@ function App() {
   }, [orders, query])
 
   const togglePaid = async (order) => {
-    if (!supabase) return
     const nextPaid = !order.paid
 
     setPendingId(order.id)
@@ -803,7 +901,7 @@ function App() {
       current.map((row) => (row.id === order.id ? { ...row, paid: nextPaid } : row)),
     )
 
-    const { error: updateError } = await supabase
+    const { error: updateError } = await db
       .from('orders')
       .update({ paid: nextPaid })
       .eq('id', order.id)
@@ -832,8 +930,6 @@ function App() {
   }
 
   const commitCustomer = async (order) => {
-    if (!supabase) return
-
     const trimmed = customerValue.trim()
     const nextCustomer = trimmed || null
     const previousCustomer = order.customer ?? null
@@ -849,7 +945,7 @@ function App() {
       ),
     )
 
-    const { error: updateError } = await supabase
+    const { error: updateError } = await db
       .from('orders')
       .update({ customer: nextCustomer })
       .eq('id', order.id)
@@ -871,7 +967,7 @@ function App() {
     setDraft(null)
 
     try {
-      const response = await fetch('/.netlify/functions/extract', {
+      const response = await fetch('/api/extract', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text: messages }),
@@ -894,7 +990,7 @@ function App() {
       }
     } catch {
       setError(
-        'Could not reach the extraction function. Are you running `netlify dev` instead of `npm run dev`?',
+        'Could not reach the extraction function. Is the dev server or Docker container running?',
       )
     }
 
@@ -910,7 +1006,7 @@ function App() {
   }
 
   const saveDraft = async () => {
-    if (!supabase || !draft?.length) return
+    if (!draft?.length) return
     setSaving(true)
 
     // needsName is preview-only, and a name left blank stays null.
@@ -919,7 +1015,7 @@ function App() {
       customer: row.customer?.trim() ? row.customer.trim() : null,
     }))
 
-    const { error: insertError } = await supabase.from('orders').insert(rows)
+    const { error: insertError } = await db.from('orders').insert(rows)
 
     if (insertError) {
       setError(insertError.message)
@@ -927,7 +1023,7 @@ function App() {
       setError(null)
       setDraft(null)
       setMessages('')
-      await fetchOrders()
+      await refresh()
       setActiveTab('ledger')
     }
     setSaving(false)
@@ -938,14 +1034,15 @@ function App() {
     setCopied(false)
 
     try {
-      const response = await fetch('/.netlify/functions/remind', {
+      const response = await fetch('/api/remind', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           customer: order.customer,
           item: order.item,
           quantity: order.quantity,
-          total: order.total,
+          // A part-paid order is reminded for what is left, not the full total.
+          total: dueFor(order, payments),
         }),
       })
       const payload = await response.json()
@@ -954,11 +1051,11 @@ function App() {
         setError(payload?.error ?? `Reminder failed (HTTP ${response.status}).`)
       } else {
         setError(null)
-        setReminder({ order, message: payload.message })
+        setReminder({ order, amount: dueFor(order, payments), message: payload.message })
       }
     } catch {
       setError(
-        'Could not reach the reminder function. Are you running `netlify dev` instead of `npm run dev`?',
+        'Could not reach the reminder function. Is the dev server or Docker container running?',
       )
     }
 
@@ -969,7 +1066,7 @@ function App() {
     setGeneratingInsights(true)
 
     try {
-      const response = await fetch('/.netlify/functions/insight', {
+      const response = await fetch('/api/insight', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ orders }),
@@ -984,7 +1081,7 @@ function App() {
       }
     } catch {
       setError(
-        'Could not reach the insights function. Are you running `netlify dev` instead of `npm run dev`?',
+        'Could not reach the insights function. Is the dev server or Docker container running?',
       )
     }
 
@@ -1003,10 +1100,7 @@ function App() {
 
   return (
     <div
-      className={`min-h-screen overflow-x-hidden bg-slate-50 text-slate-700 dark:bg-slate-950 dark:text-slate-200 ${
-        isDark ? 'dark' : ''
-      }`}
-    >
+      className="min-h-screen overflow-x-hidden bg-slate-50 text-slate-700 dark:bg-slate-950 dark:text-slate-200">
       <div className="mx-auto w-full max-w-6xl px-4 py-10 sm:px-6 sm:py-16 lg:px-8">
         <div className="flex flex-col gap-5 sm:flex-row sm:items-start sm:justify-between">
           <header className="border-l-2 border-emerald-500 pl-4 sm:pl-5">
@@ -1014,16 +1108,28 @@ function App() {
               Chat to Ledger
             </h1>
             <p className="mt-3 max-w-xl break-words text-sm leading-relaxed text-slate-600 sm:text-base dark:text-slate-400">
-              Turn everyday sales chatter into a clean, searchable order book.
+              Turn everyday sales chatter into a clean, searchable order book, and check every payment screenshot against it.
             </p>
+            {isLocal ? (
+              <p className="mt-3 inline-flex items-center gap-2 rounded-full border border-slate-200 bg-white px-3 py-1 text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
+                <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+                Demo: sample data, saved in this browser only
+                <button
+                  type="button"
+                  onClick={resetDemo}
+                  className="pressable rounded-full font-medium text-emerald-700 underline-offset-2 hover:underline dark:text-emerald-400">
+                  Reset
+                </button>
+              </p>
+            ) : null}
           </header>
-          <ThemeSwitcher theme={theme} onSelect={setTheme} />
+          <ThemeSwitcher theme={theme} onSelect={selectTheme} />
         </div>
 
         <TabBar activeTab={activeTab} onSelect={setActiveTab} />
 
         {error ? (
-          <div className="mt-8 rounded-xl border border-rose-300 bg-rose-50 p-5 dark:border-rose-500/30 dark:bg-rose-500/10">
+          <div role="alert" className="mt-8 animate-enter rounded-xl border border-rose-300 bg-rose-50 p-5 dark:border-rose-500/30 dark:bg-rose-500/10">
             <p className="text-sm font-semibold text-rose-700 dark:text-rose-200">
               Something went wrong
             </p>
@@ -1034,7 +1140,7 @@ function App() {
         ) : null}
 
         {/* Keying on the tab remounts the panel, so the entrance animation replays. */}
-        <div key={activeTab} className="tab-panel mt-8 sm:mt-10">
+        <div key={activeTab} className="mt-8 animate-enter sm:mt-10">
           {activeTab === 'extract' ? (
             <ExtractTab
               messages={messages}
@@ -1047,9 +1153,18 @@ function App() {
               onCustomerChange={updateDraftCustomer}
               saving={saving}
             />
+          ) : activeTab === 'receipts' ? (
+            <ReceiptsTab
+              orders={orders}
+              payments={payments}
+              onChanged={refresh}
+              onError={setError}
+            />
           ) : (
             <LedgerTab
               orders={orders}
+              payments={payments}
+              verifiedIds={verifiedIds}
               visibleOrders={visibleOrders}
               query={query}
               onQueryChange={setQuery}
@@ -1073,29 +1188,34 @@ function App() {
         </div>
       </div>
 
-      {reminder ? (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-sm sm:p-6 dark:bg-slate-950/80"
-          onClick={() => setReminder(null)}
-        >
-          <div
-            className="tab-panel max-h-[85vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl shadow-slate-900/20 sm:p-7 dark:border-slate-800 dark:bg-slate-900 dark:shadow-slate-950/60"
-            onClick={(event) => event.stopPropagation()}
-          >
+      {/* Native <dialog>: Escape, focus trapping and the top layer come for free.
+          Enter 200ms, exit 150ms; centred, so it scales from the middle. */}
+      <dialog
+        ref={reminderDialog}
+        aria-labelledby="reminder-title"
+        onClick={(event) => {
+          if (event.target === event.currentTarget) closeReminder()
+        }}
+        className="m-auto max-h-[85vh] w-[calc(100%-2rem)] max-w-lg overflow-y-auto rounded-2xl border border-slate-200 bg-white p-0 text-slate-700 shadow-2xl shadow-slate-900/20 transition-[opacity,scale,display,overlay] transition-discrete duration-150 ease-out not-open:scale-96 not-open:opacity-0 open:duration-200 starting:open:scale-96 starting:open:opacity-0 backdrop:bg-slate-900/40 backdrop:backdrop-blur-sm backdrop:transition-[opacity,display,overlay] backdrop:transition-discrete backdrop:duration-150 not-open:backdrop:opacity-0 open:backdrop:duration-200 starting:open:backdrop:opacity-0 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:shadow-slate-950/60 dark:backdrop:bg-slate-950/80"
+      >
+        {reminder ? (
+          <div className="p-6 sm:p-7">
             <div className="flex items-start justify-between gap-4">
               <div className="min-w-0">
-                <h2 className="text-lg font-semibold tracking-tight text-slate-900 dark:text-slate-100">
+                <h2
+                  id="reminder-title"
+                  className="text-lg font-semibold tracking-tight text-slate-900 dark:text-slate-100"
+                >
                   Payment reminder
                 </h2>
                 <p className="mt-1.5 break-words text-sm text-slate-500 dark:text-slate-500">
-                  {reminder.order.customer ?? 'Customer'} ·{' '}
-                  {formatMMK(reminder.order.total)}
+                  {reminder.order.customer ?? 'Customer'} · {formatMMK(reminder.amount)} due
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setReminder(null)}
-                className="shrink-0 rounded-lg px-2 py-1 text-sm text-slate-500 transition-colors duration-200 hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500/60 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                onClick={closeReminder}
+                className="shrink-0 rounded-lg px-2 py-1 text-sm text-slate-500 pressable hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500/60 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
               >
                 Close
               </button>
@@ -1109,13 +1229,17 @@ function App() {
             <button
               type="button"
               onClick={copyReminder}
-              className="mt-5 w-full rounded-lg bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-slate-950 transition-colors duration-200 hover:bg-emerald-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60 sm:w-auto"
+              className="mt-5 inline-flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-slate-950 pressable hover:bg-emerald-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60 sm:w-auto"
             >
-              {copied ? 'Copied' : 'Copy'}
+              {/* Keyed so the label re-enters when it changes. */}
+              <span key={String(copied)} className="inline-flex animate-swap items-center gap-2">
+                {copied ? <CheckIcon /> : null}
+                {copied ? 'Copied' : 'Copy'}
+              </span>
             </button>
           </div>
-        </div>
-      ) : null}
+        ) : null}
+      </dialog>
     </div>
   )
 }
